@@ -92,6 +92,19 @@ pub struct ScheduledBlock {
     pub owned: Vec<(String, Type)>,
 }
 
+/// Checked first-class `event` handler declaration.
+#[derive(Debug, Clone)]
+pub struct CheckedEvent {
+    pub index: usize,
+    pub handler_symbol: String,
+    pub target_symbol: String,
+    pub label: String,
+    pub cache_target_once: bool,
+    pub decl: EventDecl,
+    /// Locals owned by this handler that are automatically released on exit.
+    pub owned: Vec<(String, Type)>,
+}
+
 /// The result of semantic analysis.
 #[derive(Debug, Clone)]
 pub struct CheckedProgram {
@@ -108,6 +121,7 @@ pub struct CheckedProgram {
     pub instances: Vec<ReuseInstance>,
     pub instance_index: HashMap<String, usize>,
     pub blocks_sorted: Vec<ScheduledBlock>,
+    pub events: Vec<CheckedEvent>,
     pub globals: HashMap<String, VarInfo>,
     /// Globals initialised from imported modules before the root's own code.
     pub module_top_level: Vec<(String, Vec<Stmt>)>,
@@ -138,6 +152,7 @@ enum FuncKind {
     TopLevel,
     Block,
     Reuse,
+    Event,
 }
 
 type Env = HashMap<String, VarInfo>;
@@ -372,6 +387,9 @@ impl Checker {
                 Decl::Block(b) => {
                     b.module = module.clone();
                     b.imported = !module.is_empty();
+                }
+                Decl::Event(e) => {
+                    e.module = module.clone();
                 }
                 Decl::Impl(_) => {}
             }
@@ -681,6 +699,7 @@ impl Checker {
                     "bool" => return Ok(Type::Bool),
                     "void" => return Ok(Type::Void),
                     "mixed" => return Ok(Type::Mixed),
+                    "event" => return Ok(Type::Event),
                     _ => {}
                 }
                 let mut resolved_args = Vec::new();
@@ -770,12 +789,16 @@ impl Checker {
         }
         self.register_program(&mut root)?;
         self.validate_queues(&root)?;
-        if !root.decls.iter().any(|d| matches!(d, Decl::Block(_))) {
+        let has_entry = root
+            .decls
+            .iter()
+            .any(|d| matches!(d, Decl::Block(_) | Decl::Event(_)));
+        if !has_entry {
             return Err(semantic_error(
-                "-A program has no blocks: at least one `block name(queue) { ... }` is required",
+                "-A program has no blocks: at least one `block name(queue) { ... }` or `event` declaration is required",
                 Span::dummy(),
             )
-            .with_hint("add a block such as `block main(1) { aout(\"hello\") }`"));
+            .with_hint("add a block such as `block main(1) { aout(\"hello\") }` or an `event` handler"));
         }
 
         // Globals from every module: module-level `set` / `setc`.
@@ -794,7 +817,27 @@ impl Checker {
         let top_level = self.check_stmts(root.top_level.clone(), &mut top_ctx)?;
         let top_level_owned = self.owned_locals(&top_level, &top_ctx);
 
-        // Blocks.
+        // Event handlers in declaration order (imported modules first, then root),
+        // registered automatically before block execution without entering any block queue.
+        let mut raw_events: Vec<EventDecl> = Vec::new();
+        for program in imported.iter() {
+            for decl in &program.decls {
+                if let Decl::Event(e) = decl {
+                    raw_events.push(e.clone());
+                }
+            }
+        }
+        for decl in &root.decls {
+            if let Decl::Event(e) = decl {
+                raw_events.push(e.clone());
+            }
+        }
+        let mut events = Vec::new();
+        for (idx, ev) in raw_events.iter().enumerate() {
+            events.push(self.check_event(idx, ev)?);
+        }
+
+        // Blocks (events are strictly excluded from block scheduling).
         let mut blocks: Vec<BlockDecl> = Vec::new();
         for decl in &root.decls {
             if let Decl::Block(b) = decl {
@@ -807,9 +850,10 @@ impl Checker {
             checked_blocks.push(self.check_block(block)?);
         }
 
-        // Schedule: ascending queue order, stable within a queue.
+        // Schedule: numbered queues in ascending order (stable within a queue),
+        // followed by unnumbered blocks in source declaration order.
         let mut sorted = checked_blocks;
-        sorted.sort_by_key(|b| b.decl.queue.queue);
+        sorted.sort_by_key(|b| (b.decl.queue.unnumbered, b.decl.queue.queue));
         for (i, block) in sorted.iter_mut().enumerate() {
             block.func_name = format!("__a_block_{}", i);
         }
@@ -834,6 +878,7 @@ impl Checker {
             instances,
             instance_index,
             blocks_sorted: sorted,
+            events,
             globals: self.globals.clone(),
             module_top_level,
             top_level_owned,
@@ -858,6 +903,9 @@ impl Checker {
 
         let mut by_queue: BTreeMap<u32, Vec<&BlockDecl>> = BTreeMap::new();
         for block in &blocks {
+            if block.queue.unnumbered {
+                continue;
+            }
             by_queue.entry(block.queue.queue).or_default().push(block);
         }
 
@@ -927,6 +975,83 @@ impl Checker {
             }
         }
         Ok(())
+    }
+
+    // -----------------------------------------------------------------
+    // Events
+    // -----------------------------------------------------------------
+
+    fn check_event(&mut self, index: usize, ev: &EventDecl) -> CompileResult<CheckedEvent> {
+        // Validate the target expression in module/global scope (without the
+        // handler-local `event` binding, since `event` is only bound when the
+        // handler executes).
+        let mut target_ctx = FuncCtx::new(FuncKind::Event, &ev.module);
+        if let ExprKind::Var(ref name) = ev.target.kind {
+            if !self.globals.contains_key(name) && name != "make" {
+                if let Some(canonical) = self.resolve_type_name(name, &ev.module) {
+                    if self.reuses.contains_key(&canonical) {
+                        return Err(semantic_error(
+                            format!(
+                                "invalid event target '{}': '{}' is a reuse, not a target value",
+                                name, name
+                            ),
+                            ev.target.span,
+                        ));
+                    }
+                    if self.structs.contains_key(&canonical)
+                        || self.enums.contains_key(&canonical)
+                        || self.traits.contains_key(&canonical)
+                    {
+                        return Err(semantic_error(
+                            format!(
+                                "invalid event target '{}': '{}' is a type, not a target value",
+                                name, name
+                            ),
+                            ev.target.span,
+                        ));
+                    }
+                }
+                return Err(semantic_error(
+                    format!("undefined event target '{}'", name),
+                    ev.target.span,
+                ));
+            }
+        }
+        let checked_target = self.check_expr(ev.target.clone(), &mut target_ctx)?;
+        let target_ty = expr_type(&checked_target);
+        validate_event_target(ev.kind, &checked_target, &target_ty)?;
+
+        let mut body_ctx = FuncCtx::new(FuncKind::Event, &ev.module);
+        body_ctx.declare(
+            "event",
+            VarInfo {
+                ty: Type::Event,
+                mutable: false,
+                is_global: false,
+            },
+        );
+        let checked_body = self.check_stmts(ev.body.clone(), &mut body_ctx)?;
+        let owned = self.owned_locals(&checked_body, &body_ctx);
+        let label = format!(
+            "{}({})",
+            ev.kind.name(),
+            describe_target_expr(&checked_target)
+        );
+        let cache_target_once = expr_needs_once_cache(&checked_target);
+
+        let mut checked_decl = ev.clone();
+        checked_decl.target = checked_target;
+        checked_decl.body = checked_body;
+
+        Ok(CheckedEvent {
+            index,
+            handler_symbol: format!("__a_event_handler_{}", index),
+            target_symbol: format!("__a_event_target_{}", index),
+            label,
+            cache_target_once,
+            decl: checked_decl,
+            owned,
+        })
     }
 
     // -----------------------------------------------------------------
@@ -1751,6 +1876,12 @@ impl Checker {
                         span,
                     ));
                 }
+                if name == "event" {
+                    return Err(semantic_error(
+                        "cannot access 'event' outside of an event handler",
+                        span,
+                    ));
+                }
                 Err(semantic_error(
                     format!("undefined variable '{}'", name),
                     span,
@@ -1941,7 +2072,10 @@ impl Checker {
                         for side in [&lt, &rt] {
                             if matches!(
                                 side,
-                                Type::Struct { .. } | Type::Array(_) | Type::Result(_)
+                                Type::Struct { .. }
+                                    | Type::Array(_)
+                                    | Type::Result(_)
+                                    | Type::Event
                             ) {
                                 return Err(type_error(
                                     format!(
@@ -2222,6 +2356,28 @@ impl Checker {
                 span,
                 Type::Int,
             )),
+            Type::Event => {
+                let field_ty = match name.as_str() {
+                    "type" | "kind" | "target" | "key" | "value" => Type::String,
+                    "x" | "y" | "button" | "width" | "height" | "timestamp" => Type::Int,
+                    "number" => Type::Double,
+                    "checked" => Type::Bool,
+                    other => {
+                        return Err(semantic_error(
+                            format!(
+                                "event has no field '{}' (available fields: type, target, key, x, y, button, value, number, checked, width, height, timestamp)",
+                                other
+                            ),
+                            span,
+                        ))
+                    }
+                };
+                Ok(Expr::typed(
+                    ExprKind::Field(Box::new(base), name),
+                    span,
+                    field_ty,
+                ))
+            }
             Type::Unknown => Ok(Expr::typed(
                 ExprKind::Field(Box::new(base), name),
                 span,
@@ -2402,6 +2558,9 @@ impl Checker {
                 span,
             ));
         }
+        if name == "event_new" || name == "event_emit" {
+            validate_event_intrinsic_call(&name, &checked)?;
+        }
         Ok(Expr::typed(
             ExprKind::Intrinsic(name, checked),
             span,
@@ -2441,7 +2600,7 @@ pub fn expr_type(expr: &Expr) -> Type {
 fn is_builtin_type_name(name: &str) -> bool {
     matches!(
         name,
-        "int" | "double" | "string" | "bool" | "void" | "mixed"
+        "int" | "double" | "string" | "bool" | "void" | "mixed" | "event"
     )
 }
 
@@ -2541,6 +2700,7 @@ fn type_to_expr(ty: &Type) -> TypeExpr {
         Type::Array(inner) => TypeExpr::Array(Box::new(type_to_expr(inner))),
         Type::Ptr(inner) => TypeExpr::Ptr(Box::new(type_to_expr(inner))),
         Type::Result(inner) => TypeExpr::Named("result".into(), vec![type_to_expr(inner)]),
+        Type::Event => TypeExpr::Named("event".into(), vec![]),
         Type::Struct { name, args } => {
             TypeExpr::Named(name.clone(), args.iter().map(type_to_expr).collect())
         }
@@ -3079,10 +3239,242 @@ fn intrinsic_signature(name: &str, args: &[Type], span: Span) -> CompileResult<(
             arg_int(2, "expects a timeout in milliseconds (int)")?;
             Ok((3, Type::String))
         }
+        // -- Runtime event system ------------------------------------------
+        "event_new" => {
+            arg_str(0, "expects an event type name (string)")?;
+            Ok((2, Type::Event))
+        }
+        "event_emit" => {
+            arg_str(0, "expects an event type name (string)")?;
+            Ok((2, Type::Int))
+        }
+        "event_dispatch" => {
+            expect(
+                args.first()
+                    .map(|t| matches!(t, Type::Event | Type::Unknown | Type::Mixed))
+                    .unwrap_or(true),
+                "expects an event value",
+            )?;
+            Ok((1, Type::Int))
+        }
+        "event_post" => {
+            expect(
+                args.first()
+                    .map(|t| matches!(t, Type::Event | Type::Unknown | Type::Mixed))
+                    .unwrap_or(true),
+                "expects an event value",
+            )?;
+            Ok((1, Type::Void))
+        }
+        "event_step" => Ok((0, Type::Bool)),
+        "event_loop" => Ok((0, Type::Int)),
+        "event_pending" => Ok((0, Type::Int)),
+        "event_quit" => Ok((0, Type::Void)),
+        "event_should_quit" => Ok((0, Type::Bool)),
+        "event_reset" => Ok((0, Type::Void)),
+        "event_handler_count" => Ok((0, Type::Int)),
+        "event_error_count" => Ok((0, Type::Int)),
+        "event_last_error" => Ok((0, Type::String)),
+        "event_set_key" => {
+            expect(
+                args.first()
+                    .map(|t| matches!(t, Type::Event | Type::Unknown | Type::Mixed))
+                    .unwrap_or(true),
+                "expects an event value",
+            )?;
+            arg_str(1, "expects a key name (string)")?;
+            Ok((2, Type::Event))
+        }
+        "event_set_pointer" => {
+            expect(
+                args.first()
+                    .map(|t| matches!(t, Type::Event | Type::Unknown | Type::Mixed))
+                    .unwrap_or(true),
+                "expects an event value",
+            )?;
+            arg_int(1, "expects x coordinate (int)")?;
+            arg_int(2, "expects y coordinate (int)")?;
+            arg_int(3, "expects button number (int)")?;
+            Ok((4, Type::Event))
+        }
+        "event_set_value" => {
+            expect(
+                args.first()
+                    .map(|t| matches!(t, Type::Event | Type::Unknown | Type::Mixed))
+                    .unwrap_or(true),
+                "expects an event value",
+            )?;
+            arg_str(1, "expects a string value")?;
+            Ok((2, Type::Event))
+        }
+        "event_set_number" => {
+            expect(
+                args.first()
+                    .map(|t| matches!(t, Type::Event | Type::Unknown | Type::Mixed))
+                    .unwrap_or(true),
+                "expects an event value",
+            )?;
+            arg_double(1, "expects a numeric value (double or int)")?;
+            Ok((2, Type::Event))
+        }
+        "event_set_checked" => {
+            expect(
+                args.first()
+                    .map(|t| matches!(t, Type::Event | Type::Unknown | Type::Mixed))
+                    .unwrap_or(true),
+                "expects an event value",
+            )?;
+            expect(
+                args.get(1)
+                    .map(|t| matches!(t, Type::Bool | Type::Unknown | Type::Mixed))
+                    .unwrap_or(true),
+                "expects a bool (on/off)",
+            )?;
+            Ok((2, Type::Event))
+        }
+        "event_set_size" => {
+            expect(
+                args.first()
+                    .map(|t| matches!(t, Type::Event | Type::Unknown | Type::Mixed))
+                    .unwrap_or(true),
+                "expects an event value",
+            )?;
+            arg_int(1, "expects width (int)")?;
+            arg_int(2, "expects height (int)")?;
+            Ok((3, Type::Event))
+        }
         other => Err(semantic_error(
             format!("unknown intrinsic '@{}'", other),
             span,
         )),
+    }
+}
+
+fn is_valid_event_target_type(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::String
+            | Type::Int
+            | Type::Struct { .. }
+            | Type::Enum(_)
+            | Type::Ptr(_)
+            | Type::Unknown
+            | Type::Mixed
+    )
+}
+
+fn validate_event_target(kind: EventType, target: &Expr, target_ty: &Type) -> CompileResult<()> {
+    match kind {
+        EventType::Key => {
+            if !matches!(target_ty, Type::String | Type::Unknown | Type::Mixed) {
+                return Err(type_error(
+                    format!(
+                        "'event key(...)' target must be a string naming the key (e.g. \"Space\"), found {}",
+                        target_ty.name()
+                    ),
+                    target.span,
+                ));
+            }
+            if let ExprKind::Str(s) = &target.kind {
+                if s.is_empty() {
+                    return Err(semantic_error(
+                        "'event key(...)' target cannot be an empty string",
+                        target.span,
+                    ));
+                }
+            }
+        }
+        _ => {
+            if !is_valid_event_target_type(target_ty) {
+                return Err(type_error(
+                    format!(
+                        "invalid target of type {} for 'event {}(...)': expected a widget/window value, identifier string, int handle, enum or pointer",
+                        target_ty.name(),
+                        kind.name()
+                    ),
+                    target.span,
+                ));
+            }
+            if let ExprKind::Str(s) = &target.kind {
+                if s.is_empty() {
+                    return Err(semantic_error(
+                        format!("'event {}(...)' target string cannot be empty", kind.name()),
+                        target.span,
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_event_intrinsic_call(name: &str, args: &[Expr]) -> CompileResult<()> {
+    let target = &args[1];
+    let target_ty = expr_type(target);
+    if !is_valid_event_target_type(&target_ty) {
+        return Err(type_error(
+            format!(
+                "@{}: invalid event target of type {}; expected a widget/window value, identifier string, int handle, enum or pointer",
+                name,
+                target_ty.name()
+            ),
+            target.span,
+        ));
+    }
+    if let ExprKind::Str(s) = &target.kind {
+        if s.is_empty() {
+            return Err(semantic_error(
+                format!("@{}: event target string cannot be empty", name),
+                target.span,
+            ));
+        }
+    }
+    if let ExprKind::Str(kind_str) = &args[0].kind {
+        let parsed = EventType::from_name(kind_str).ok_or_else(|| {
+            semantic_error(
+                format!(
+                    "@{}: unsupported event type '{}'; supported event types are {}",
+                    name,
+                    kind_str,
+                    EventType::ALL_NAMES
+                ),
+                args[0].span,
+            )
+        })?;
+        validate_event_target(parsed, target, &target_ty)?;
+    }
+    Ok(())
+}
+
+fn expr_needs_once_cache(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Call(_, _)
+        | ExprKind::MethodCall(_, _, _)
+        | ExprKind::StructLit(_, _)
+        | ExprKind::ArrayLit(_)
+        | ExprKind::Intrinsic(_, _) => true,
+        ExprKind::Field(base, _)
+        | ExprKind::UnaryMinus(base)
+        | ExprKind::AddressOf(base)
+        | ExprKind::Deref(base)
+        | ExprKind::Try(base) => expr_needs_once_cache(base),
+        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
+            expr_needs_once_cache(a) || expr_needs_once_cache(b)
+        }
+        _ => false,
+    }
+}
+
+fn describe_target_expr(expr: &Expr) -> String {
+    match &expr.kind {
+        ExprKind::Str(s) => format!("\"{}\"", s),
+        ExprKind::Int(n) => n.to_string(),
+        ExprKind::Var(name) => name.clone(),
+        ExprKind::Field(base, field) => format!("{}.{}", describe_target_expr(base), field),
+        ExprKind::Call(name, _) => format!("{}(...)", name),
+        ExprKind::MethodCall(base, m, _) => format!("{}.{}(...)", describe_target_expr(base), m),
+        ExprKind::StructLit(name, _) => name.clone(),
+        _ => "<target>".to_string(),
     }
 }
 
@@ -3096,7 +3488,7 @@ pub fn schedule_from(program: &Program) -> Vec<ScheduledBlock> {
             _ => None,
         })
         .collect();
-    blocks.sort_by_key(|b| b.queue.queue);
+    blocks.sort_by_key(|b| (b.queue.unnumbered, b.queue.queue));
     blocks
         .into_iter()
         .enumerate()

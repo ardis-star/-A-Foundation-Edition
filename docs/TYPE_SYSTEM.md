@@ -12,6 +12,7 @@
 | struct | `Point`, `Box<T>` | pointer to `[count][pad][{tag,value}…]` |
 | enum | `Color` | pointer to static `[value][name]` |
 | result | `result<T>` | pointer to `[ok][tag][value][error]` |
+| event | `event` | pointer to runtime event payload (`type`, `target`, `key`, `x`, `y`, `value`, …) |
 | pointer | `ptr<T>` | raw address |
 
 Arrays hold 16-byte cells: a runtime tag plus the value. That is what makes
@@ -45,8 +46,8 @@ x = "s"        // error[E_TYPE]: cannot assign string to 'x' of type int
 * `==` / `!=` work for `int`, `double`, `bool`, `string` (by content), enums (by
   identity) and pointers.
 * `<`, `>`, `<=`, `>=` work for numbers and strings.
-* Aggregates (structs, arrays, results) have no equality: comparing them would
-  compare addresses, so it is rejected. Compare the fields you care about.
+* Aggregates (structs, arrays, results, events) have no equality: comparing them
+  would compare addresses, so it is rejected. Compare the fields you care about.
 
 ## Conditions
 

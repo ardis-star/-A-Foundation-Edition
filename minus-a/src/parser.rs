@@ -6,8 +6,9 @@
 //! program   := ("module" path)? import* (decl | stmt)* EOF
 //! import    := "import" path
 //! path      := IDENT ("." IDENT)*
-//! decl      := "pub"? (block | reuse | struct | enum | trait | impl)
-//! block     := "block" IDENT "(" (attach ",")* queue ")" "{" stmt* "}"
+//! decl      := "pub"? (block | event | reuse | struct | enum | trait | impl)
+//! block     := "block" IDENT "(" (attach ",")* queue? ")" "{" stmt* "}"
+//! event     := "event" EVENT_KIND "(" expr ")" "{" stmt* "}"
 //! attach    := IDENT ("(" args ")")?
 //! queue     := INT (":" INT ("x" INT)?)?
 //! reuse     := "reuse" IDENT generics? "(" params? ")" ("->" type)? "{" stmt* "}"
@@ -122,6 +123,11 @@ impl Parser {
                 self.next();
                 Ok((name, span))
             }
+            TokenKind::Event => {
+                let span = self.peek().span;
+                self.next();
+                Ok(("event".to_string(), span))
+            }
             _ => Err(parse_error(
                 format!("expected {}, found '{}'", what, self.describe_peek()),
                 self.peek().span,
@@ -186,16 +192,27 @@ impl Parser {
     }
 
     fn starts_decl(&self) -> bool {
-        matches!(
-            self.peek().kind,
+        match self.peek().kind {
             TokenKind::Block
-                | TokenKind::Reuse
-                | TokenKind::Struct
-                | TokenKind::Enum
-                | TokenKind::Trait
-                | TokenKind::Impl
-                | TokenKind::Pub
-        )
+            | TokenKind::Reuse
+            | TokenKind::Struct
+            | TokenKind::Enum
+            | TokenKind::Trait
+            | TokenKind::Impl
+            | TokenKind::Pub => true,
+            TokenKind::Event => {
+                let next_same_line = self
+                    .tokens
+                    .get(self.pos + 1)
+                    .filter(|t| !t.nl_before)
+                    .map(|t| &t.kind);
+                !matches!(
+                    next_same_line,
+                    Some(TokenKind::Eq | TokenKind::Dot | TokenKind::LBracket)
+                )
+            }
+            _ => false,
+        }
     }
 
     fn parse_decl(&mut self) -> CompileResult<Decl> {
@@ -209,6 +226,15 @@ impl Parser {
                     ));
                 }
                 Ok(Decl::Block(self.parse_block_decl()?))
+            }
+            TokenKind::Event => {
+                if is_pub {
+                    return Err(parse_error(
+                        "event handlers are registered automatically and cannot be marked 'pub'; remove 'pub'",
+                        self.peek().span,
+                    ));
+                }
+                Ok(Decl::Event(self.parse_event_decl()?))
             }
             TokenKind::Reuse => Ok(Decl::Reuse(self.parse_reuse_decl(is_pub, false)?)),
             TokenKind::Struct => Ok(Decl::Struct(self.parse_struct_decl(is_pub)?)),
@@ -345,14 +371,25 @@ impl Parser {
                 name_span,
             ));
         }
-        self.expect(&TokenKind::LParen, "'(' after the block name")?;
+        let lparen_span = self
+            .expect(&TokenKind::LParen, "'(' after the block name")?
+            .span;
 
         let mut attaches = Vec::new();
-        let queue;
-        // The queue specification is the final item in the header.
-        if matches!(self.peek().kind, TokenKind::Int(_)) {
-            queue = self.parse_queue_spec()?;
+        // The queue specification is optional: `block main() { ... }` and
+        // `block main(attach) { ... }` are unnumbered blocks that run in
+        // source declaration order after all numbered queues complete.
+        let queue = if self.at(&TokenKind::RParen) {
+            QueueSpec {
+                queue: u32::MAX,
+                group_size: None,
+                unnumbered: true,
+                span: lparen_span,
+            }
+        } else if matches!(self.peek().kind, TokenKind::Int(_)) {
+            self.parse_queue_spec()?
         } else {
+            let mut parsed_queue = None;
             loop {
                 let (attach_name, attach_span) = self.expect_ident("attached reuse name")?;
                 if !is_snake_case(&attach_name) {
@@ -391,11 +428,17 @@ impl Parser {
                     break;
                 }
                 if matches!(self.peek().kind, TokenKind::Int(_)) {
+                    parsed_queue = Some(self.parse_queue_spec()?);
                     break;
                 }
             }
-            queue = self.parse_queue_spec()?;
-        }
+            parsed_queue.unwrap_or(QueueSpec {
+                queue: u32::MAX,
+                group_size: None,
+                unnumbered: true,
+                span: lparen_span,
+            })
+        };
         self.expect(&TokenKind::RParen, "')' to close the block header")?;
         let body = self.parse_block_body()?;
         Ok(BlockDecl {
@@ -406,6 +449,75 @@ impl Parser {
             span: start,
             module: String::new(),
             imported: false,
+        })
+    }
+
+    fn parse_event_decl(&mut self) -> CompileResult<EventDecl> {
+        let start = self.expect(&TokenKind::Event, "'event'")?.span;
+        let (kind_name, kind_span) = match self.peek().kind.clone() {
+            TokenKind::Ident(name) => {
+                let sp = self.peek().span;
+                self.next();
+                (name, sp)
+            }
+            TokenKind::Event => {
+                let sp = self.peek().span;
+                self.next();
+                ("event".to_string(), sp)
+            }
+            _ => {
+                return Err(parse_error(
+                    format!(
+                        "expected an event type after 'event' ({}), found '{}'",
+                        EventType::ALL_NAMES,
+                        self.describe_peek()
+                    ),
+                    self.peek().span,
+                ))
+            }
+        };
+        let kind = EventType::from_name(&kind_name).ok_or_else(|| {
+            parse_error(
+                format!(
+                    "unsupported event type '{}'; supported event types are {}",
+                    kind_name,
+                    EventType::ALL_NAMES
+                ),
+                kind_span,
+            )
+            .with_hint(format!(
+                "use one of the supported event types: {}",
+                EventType::ALL_NAMES
+            ))
+        })?;
+        self.expect(&TokenKind::LParen, "'(' after the event type")?;
+        if self.at(&TokenKind::RParen) {
+            return Err(parse_error(
+                format!(
+                    "missing event target in 'event {}(...)': expected a target expression",
+                    kind.name()
+                ),
+                self.peek().span,
+            ));
+        }
+        let target = self.parse_expr()?;
+        if self.at(&TokenKind::Comma) {
+            return Err(parse_error(
+                format!(
+                    "'event {}(...)' takes a single target, found ','",
+                    kind.name()
+                ),
+                self.peek().span,
+            ));
+        }
+        self.expect(&TokenKind::RParen, "')' after the event target")?;
+        let body = self.parse_block_body()?;
+        Ok(EventDecl {
+            kind,
+            target,
+            body,
+            span: start,
+            module: String::new(),
         })
     }
 
@@ -467,6 +579,7 @@ impl Parser {
         Ok(QueueSpec {
             queue: n,
             group_size,
+            unnumbered: false,
             span: token_span,
         })
     }
@@ -802,6 +915,20 @@ impl Parser {
                 self.next();
                 let expr = self.parse_expr()?;
                 Ok(Stmt::new(StmtKind::Fail { expr }, span))
+            }
+            TokenKind::Event
+                if matches!(
+                    self.tokens
+                        .get(self.pos + 1)
+                        .filter(|t| !t.nl_before)
+                        .map(|t| &t.kind),
+                    Some(TokenKind::Ident(_) | TokenKind::LBrace)
+                ) =>
+            {
+                Err(parse_error(
+                    "'event' declarations must appear at the top level, not inside a block or reuse",
+                    span,
+                ))
             }
             _ => {
                 let expr = self.parse_expr()?;
@@ -1179,6 +1306,25 @@ impl Parser {
             TokenKind::SelfKw => {
                 self.next();
                 Ok(Expr::new(ExprKind::Var("self".to_string()), span))
+            }
+            TokenKind::Event => {
+                self.next();
+                if self.at(&TokenKind::LParen) {
+                    self.next();
+                    let mut args = Vec::new();
+                    if !self.eat(&TokenKind::RParen) {
+                        loop {
+                            args.push(self.parse_expr()?);
+                            if self.eat(&TokenKind::Comma) {
+                                continue;
+                            }
+                            self.expect(&TokenKind::RParen, "')' to close the arguments")?;
+                            break;
+                        }
+                    }
+                    return Ok(Expr::new(ExprKind::Call("event".to_string(), args), span));
+                }
+                Ok(Expr::new(ExprKind::Var("event".to_string()), span))
             }
             TokenKind::A => Err(parse_error(
                 "the 'A' execution marker is only valid inside aout()",

@@ -222,7 +222,9 @@ impl Stmt {
 }
 
 /// Execution-queue specification from a block header:
-/// `(N)` single block, `(N:N)` two parallel blocks, `(N:NxK)` K parallel blocks.
+/// `(N)` single block, `(N:N)` two parallel blocks, `(N:NxK)` K parallel blocks,
+/// or `()` for an unnumbered block that executes in source declaration order
+/// after all numbered queues have completed.
 #[derive(Debug, Clone, Copy)]
 pub struct QueueSpec {
     pub queue: u32,
@@ -230,7 +232,77 @@ pub struct QueueSpec {
     /// (`(N:N)` is `Some(2)`, `(N:Nx4)` is `Some(4)`); `None` for a plain
     /// `(N)` queue in which the block runs on its own.
     pub group_size: Option<u32>,
+    /// True when the block header omits a queue number (`block main() { ... }`).
+    pub unnumbered: bool,
     pub span: Span,
+}
+
+/// Supported first-class event types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EventType {
+    Press,
+    Release,
+    Click,
+    Key,
+    Change,
+    Submit,
+    Close,
+    Resize,
+}
+
+impl EventType {
+    pub const ALL_NAMES: &'static str = "press, release, click, key, change, submit, close, resize";
+
+    pub fn from_name(name: &str) -> Option<EventType> {
+        Some(match name {
+            "press" => EventType::Press,
+            "release" => EventType::Release,
+            "click" => EventType::Click,
+            "key" => EventType::Key,
+            "change" => EventType::Change,
+            "submit" => EventType::Submit,
+            "close" => EventType::Close,
+            "resize" => EventType::Resize,
+            _ => return None,
+        })
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            EventType::Press => "press",
+            EventType::Release => "release",
+            EventType::Click => "click",
+            EventType::Key => "key",
+            EventType::Change => "change",
+            EventType::Submit => "submit",
+            EventType::Close => "close",
+            EventType::Resize => "resize",
+        }
+    }
+
+    pub fn id(&self) -> i64 {
+        match self {
+            EventType::Press => 1,
+            EventType::Release => 2,
+            EventType::Click => 3,
+            EventType::Key => 4,
+            EventType::Change => 5,
+            EventType::Submit => 6,
+            EventType::Close => 7,
+            EventType::Resize => 8,
+        }
+    }
+}
+
+/// First-class event handler declaration: `event press(play_button) { ... }`.
+#[derive(Debug, Clone)]
+pub struct EventDecl {
+    pub kind: EventType,
+    pub target: Expr,
+    pub body: Vec<Stmt>,
+    pub span: Span,
+    /// Module this event handler was declared in (empty for the root module).
+    pub module: String,
 }
 
 /// One reuse attached to a block: `random` or `random_between(1, 100)`.
@@ -340,6 +412,7 @@ pub struct ImplDecl {
 #[derive(Debug, Clone)]
 pub enum Decl {
     Block(BlockDecl),
+    Event(EventDecl),
     Reuse(ReuseDecl),
     Struct(StructDecl),
     Enum(EnumDecl),
@@ -351,6 +424,7 @@ impl Decl {
     pub fn name(&self) -> String {
         match self {
             Decl::Block(b) => b.name.clone(),
+            Decl::Event(e) => e.kind.name().to_string(),
             Decl::Reuse(r) => r.name.clone(),
             Decl::Struct(s) => s.name.clone(),
             Decl::Enum(e) => e.name.clone(),
@@ -362,6 +436,7 @@ impl Decl {
     pub fn span(&self) -> Span {
         match self {
             Decl::Block(b) => b.span,
+            Decl::Event(e) => e.span,
             Decl::Reuse(r) => r.span,
             Decl::Struct(s) => s.span,
             Decl::Enum(e) => e.span,
@@ -372,7 +447,7 @@ impl Decl {
 
     pub fn is_pub(&self) -> bool {
         match self {
-            Decl::Block(_) | Decl::Impl(_) => true,
+            Decl::Block(_) | Decl::Event(_) | Decl::Impl(_) => true,
             Decl::Reuse(r) => r.is_pub,
             Decl::Struct(s) => s.is_pub,
             Decl::Enum(e) => e.is_pub,

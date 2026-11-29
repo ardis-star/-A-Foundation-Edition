@@ -488,6 +488,11 @@ pub fn optimize(checked: &mut CheckedProgram) {
             Decl::Block(b) => {
                 optimize_stmts(&mut b.body, &empty);
             }
+            Decl::Event(e) => {
+                let mut target_consts = empty.clone();
+                optimize_expr(&mut e.target, &mut target_consts);
+                optimize_stmts(&mut e.body, &empty);
+            }
             Decl::Reuse(r) => {
                 optimize_stmts(&mut r.body, &empty);
             }
@@ -501,6 +506,11 @@ pub fn optimize(checked: &mut CheckedProgram) {
     }
     for block in checked.blocks_sorted.iter_mut() {
         optimize_stmts(&mut block.decl.body, &empty);
+    }
+    for event in checked.events.iter_mut() {
+        let mut target_consts = empty.clone();
+        optimize_expr(&mut event.decl.target, &mut target_consts);
+        optimize_stmts(&mut event.decl.body, &empty);
     }
     for instance in checked.instances.iter_mut() {
         optimize_stmts(&mut instance.decl.body, &empty);

@@ -445,3 +445,149 @@ fn import_cycles_are_reported() {
     );
     assert!(diag.contains("cyclic import"), "got: {}", diag);
 }
+
+// --- events ----------------------------------------------------------------
+
+#[test]
+fn unsupported_event_type_is_rejected() {
+    rejects(
+        "event_bad_kind",
+        "set btn = \"play\"\nevent hover(btn) { aout(\"x\") }",
+        "unsupported event type 'hover'",
+    );
+}
+
+#[test]
+fn missing_event_target_is_rejected() {
+    rejects(
+        "event_missing_target",
+        "event press() { aout(\"x\") }",
+        "missing event target",
+    );
+}
+
+#[test]
+fn extra_event_target_argument_is_rejected() {
+    rejects(
+        "event_extra_target",
+        "event press(\"a\", \"b\") { aout(\"x\") }",
+        "takes a single target",
+    );
+}
+
+#[test]
+fn pub_event_is_rejected() {
+    rejects(
+        "pub_event",
+        "pub event key(\"Space\") { aout(\"x\") }",
+        "cannot be marked 'pub'",
+    );
+}
+
+#[test]
+fn nested_event_declaration_inside_block_is_rejected() {
+    rejects(
+        "nested_event",
+        "block main(1) {\n    event key(\"Space\") { aout(\"x\") }\n}",
+        "top level",
+    );
+}
+
+#[test]
+fn undefined_event_target_is_rejected() {
+    rejects(
+        "undefined_event_target",
+        "event press(missing_button) { aout(\"x\") }",
+        "undefined event target 'missing_button'",
+    );
+}
+
+#[test]
+fn non_string_key_event_target_is_rejected() {
+    rejects(
+        "key_non_string",
+        "set code = 32\nevent key(code) { aout(\"x\") }",
+        "must be a string",
+    );
+}
+
+#[test]
+fn empty_event_target_string_is_rejected() {
+    rejects(
+        "empty_key_target",
+        "event key(\"\") { aout(\"x\") }",
+        "cannot be an empty string",
+    );
+    rejects(
+        "empty_press_target",
+        "event press(\"\") { aout(\"x\") }",
+        "cannot be empty",
+    );
+}
+
+#[test]
+fn invalid_event_target_value_types_are_rejected() {
+    rejects(
+        "bool_event_target",
+        "set flag = on\nevent press(flag) { aout(\"x\") }",
+        "invalid target of type bool",
+    );
+    rejects(
+        "double_event_target",
+        "set ratio = 0.5\nevent change(ratio) { aout(\"x\") }",
+        "invalid target of type double",
+    );
+    rejects(
+        "reuse_as_event_target",
+        "reuse compute() { return 1 }\nevent press(compute) { aout(\"x\") }",
+        "is a reuse, not a target value",
+    );
+}
+
+#[test]
+fn invalid_event_field_and_mutation_are_rejected() {
+    rejects(
+        "unknown_event_field",
+        "event key(\"Space\") { aout(A, event.nonexistent) }",
+        "event has no field 'nonexistent'",
+    );
+    rejects(
+        "mutate_event_binding",
+        "event key(\"Space\") { event = @event_new(\"key\", \"Space\") }",
+        "cannot assign to 'event'",
+    );
+    rejects(
+        "mutate_event_field",
+        "event key(\"Space\") { event.x = 10 }",
+        "not a changeable location",
+    );
+    rejects(
+        "event_outside_handler",
+        "block main(1) { aout(A, event.type) }",
+        "cannot access 'event' outside of an event handler",
+    );
+    rejects(
+        "return_inside_event",
+        "event key(\"Space\") { return 1 }",
+        "only valid inside a reuse",
+    );
+}
+
+#[test]
+fn invalid_event_intrinsics_are_rejected() {
+    rejects(
+        "emit_unsupported_kind",
+        "block main(1) { @event_emit(\"hover\", \"btn\") }",
+        "unsupported event type 'hover'",
+    );
+    rejects(
+        "emit_non_string_key",
+        "block main(1) { @event_emit(\"key\", 42) }",
+        "must be a string",
+    );
+    rejects(
+        "emit_invalid_target_type",
+        "block main(1) { @event_emit(\"press\", [1, 2]) }",
+        "invalid event target of type [int]",
+    );
+}

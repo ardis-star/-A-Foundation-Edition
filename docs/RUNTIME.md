@@ -37,8 +37,12 @@ user symbols or with libc.
 | `__a_buf_new` | — | `rax` = buffer |
 | `__a_buf_append` | `rdi` buffer, `rsi` bytes, `rdx` length | — |
 | `__a_buf_flush` | `rdi` buffer (may be `0`) | — |
+| `__a_event_register` | `rdi` kind, `rsi` target fn, `rdx` handler fn, `rcx` label, `r8` cache | — |
+| `__a_event_new` / `__a_event_emit` | `rdi` kind, `rsi` tag, `rdx` target, `rcx` hint | `rax` = event / count |
+| `__a_event_dispatch` / `__a_event_post` | `rdi` = event | `rax` = count / — |
+| `__a_event_step` / `__a_event_loop` | — | `rax` = bool / count |
 | `__a_bit_*`, `__a_atomic_*`, `__a_fence` | see [INTRINSICS.md](INTRINSICS.md) | — |
-| `__a_fail_raw` / `__a_fail_exit` | `rdi` = message | does not return |
+| `__a_fail_raw` / `__a_fail_exit` | `rdi` = message | exits 1 (or isolates inside event handler) |
 | `__a_error_index/div_zero/type/random/oom` | — | does not return |
 
 ## Initialisation and shutdown
@@ -119,11 +123,15 @@ The fatal-error paths flush the calling thread's output buffer, write with
 `fprintf(stderr, …)` and never touch the print lock: they must not deadlock if the
 faulting thread already holds it. They then `exit(1)` without unwinding.
 
-## Fatal errors
+## Fatal errors and event handler isolation
 
 `fail` in a block and the runtime checks (bounds, division by zero, type
-mismatch, out-of-memory, bad random range) all print a message to stderr and exit
-with status 1 through the same helper.
+mismatch, out-of-memory, bad random range) print a message to stderr and exit
+with status 1. When a failure occurs inside an `event` handler, `__a_event_invoke_one`
+catches it via `_setjmp`/`longjmp`, releases any print-lock recursion acquired by
+the faulting handler, logs `error: [event <label>] <reason>` to stderr, updates
+the runtime event error counters, and allows subsequent handlers and the event
+loop to continue safely. See [EVENTS.md](EVENTS.md).
 
 ## Static data
 

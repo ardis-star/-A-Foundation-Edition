@@ -19,6 +19,7 @@ this is the barrier between queues, implemented with `pthread_join`.
 | `(N)` | the block runs alone in queue `N` |
 | `(N:N)` | this block is one of two blocks that run in parallel in queue `N` |
 | `(N:NxK)` | this block is one of `K` (`K >= 2`) parallel blocks in queue `N` |
+| `()` | unnumbered block; runs sequentially in source declaration order after all numbered queues |
 
 There is no `x2` shorthand (`(2:2x2)` is rejected in favour of `(2:2)`) and no
 `1:1:1:1` form: a group is written once, on every member.
@@ -110,3 +111,10 @@ block pair(roll(1, 6), 1:1) { … }
 
 Attached reuses are evaluated per block execution, which is why two blocks in a
 parallel group each get their own value. See [REUSE.md](REUSE.md).
+
+## Blocks vs. events
+
+Blocks are scheduled work: every `block` runs automatically according to its
+queue assignment. Reactive handlers use `event <type>(<target>) { ... }`, which
+never enters a block queue and executes only when a matching event is
+dispatched. See [EVENTS.md](EVENTS.md).

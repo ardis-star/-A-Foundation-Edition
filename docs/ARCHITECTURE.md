@@ -70,11 +70,13 @@ The largest stage, and the only one that decides meaning:
 * type-checks every expression with local inference, fixing each variable's type
   at its declaration;
 * enforces `set`/`setc` mutability and the `insert`/`remove` rules;
-* validates queue and parallel-group consistency;
+* validates queue and parallel-group consistency, plus `event` target and payload
+  rules;
 * monomorphizes generic reuses and structs (instance published before the body
   is checked, so recursion terminates);
 * performs the escape analysis that drives automatic release of owned locals;
-* builds the execution schedule consumed by codegen.
+* builds the block execution schedule and ordered event registration list
+  consumed by codegen.
 
 ### `optimizer.rs`
 Works on the checked program and is deliberately conservative: every rewrite is
@@ -120,6 +122,9 @@ diagnostics. See [BACKEND.md](BACKEND.md).
 * `tests/compiler_tests.rs` — end-to-end programs and optimizer differentials.
 * `tests/core_features.rs` — the feature surface: types, control flow, reuse,
   generics, traits, pointers, intrinsics, modules, runtime misuse, examples.
+* `tests/event_tests.rs` — first-class `event` declarations, target matching,
+  declaration-order dispatch, event loop lifecycle, re-entrancy guards, handler
+  error isolation, and coexistence with numbered/parallel/unnumbered blocks.
 * `tests/invalid_programs.rs` — negative tests: every diagnostic, with the
   message text asserted.
 * `tests/cli_tests.rs` — the command line: `--help`/`--version`, `create` (extension

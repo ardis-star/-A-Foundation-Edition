@@ -12,6 +12,7 @@ pub enum TokenKind {
     Double(f64),
     Str(String),
     Block,
+    Event,
     Reuse,
     Set,
     Setc,
@@ -86,6 +87,7 @@ pub struct Token {
 fn keyword(word: &str) -> Option<TokenKind> {
     Some(match word {
         "block" => TokenKind::Block,
+        "event" => TokenKind::Event,
         "reuse" => TokenKind::Reuse,
         "set" => TokenKind::Set,
         "setc" => TokenKind::Setc,

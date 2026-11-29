@@ -125,7 +125,8 @@ See [docs/CLI.md](docs/CLI.md).
 
 | Area | Status |
 | --- | --- |
-| Blocks, queues `(N)`, parallel groups `(N:N)`, `(N:NxK)`, barriers | complete |
+| Blocks, queues `(N)`, parallel groups `(N:N)`, `(N:NxK)`, unnumbered `()`, barriers | complete |
+| First-class `event` declarations (`press`, `release`, `click`, `key`, `change`, `submit`, `close`, `resize`) and runtime event loop | complete |
 | Order-independent blocks, queue synchronisation | complete |
 | Deterministic parallel output (declaration order, per-block buffers) | complete |
 | Repeated block names (independent execution contexts) | complete |
@@ -162,6 +163,7 @@ See [docs/CLI.md](docs/CLI.md).
 | `reuse.ma`, `reuse_parallel.ma`, `random_number.ma` | reuse attachment, caching, per-block contexts, `random` |
 | `structs.ma`, `enums.ma`, `generics.ma`, `shapes.ma` | data types and polymorphism |
 | `pointers.ma`, `intrinsics.ma`, `error_handling.ma` | pointers, intrinsics, results |
+| `events.ma` | first-class `event` handlers, typed event payloads, runtime event loop |
 | `showcase.ma` | everything together |
 | `modules/main.ma` (+ `math.ma`, `labels.ma`) | multi-file program |
 | `chart_png.ma` | `make.graphics` + `make.image`: draw a chart, write a PNG |
@@ -197,6 +199,7 @@ skipped silently: if no assembler/linker is present the affected tests say so.
 | [LANGUAGE_SPEC.md](docs/LANGUAGE_SPEC.md) | the complete Core language |
 | [TYPE_SYSTEM.md](docs/TYPE_SYSTEM.md) | types, inference, conversion rules |
 | [BLOCKS_AND_QUEUES.md](docs/BLOCKS_AND_QUEUES.md) | scheduling, groups, barriers |
+| [EVENTS.md](docs/EVENTS.md) | `event` declarations, targets, payloads, event loop |
 | [REUSE.md](docs/REUSE.md) | attached logic, caching, parameters, generics |
 | [MEMORY_MODEL.md](docs/MEMORY_MODEL.md) | values, ownership, allocation |
 | [RUNTIME.md](docs/RUNTIME.md) | the runtime emitted with every program |

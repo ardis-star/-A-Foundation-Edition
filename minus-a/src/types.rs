@@ -30,6 +30,8 @@ pub enum Type {
     Ptr(Box<Type>),
     /// Outcome of a fallible reuse: carries `ok` / `value` / `error`.
     Result(Box<Type>),
+    /// Runtime event object carrying event type, target and payload data.
+    Event,
     /// Type parameter inside a generic declaration.
     Param(String),
     /// Element type of a heterogeneous array, or an unknown type.
@@ -57,6 +59,7 @@ impl Type {
             Type::Enum(name) => name.clone(),
             Type::Ptr(inner) => format!("ptr<{}>", inner.name()),
             Type::Result(inner) => format!("result<{}>", inner.name()),
+            Type::Event => "event".to_string(),
             Type::Param(name) => name.clone(),
             Type::Mixed => "mixed".to_string(),
             Type::Void => "void".to_string(),
@@ -119,7 +122,7 @@ impl Type {
     pub fn is_addressable_heap(&self) -> bool {
         matches!(
             self,
-            Type::Array(_) | Type::Struct { .. } | Type::Result(_) | Type::Mixed
+            Type::Array(_) | Type::Struct { .. } | Type::Result(_) | Type::Event | Type::Mixed
         )
     }
 }

@@ -34,6 +34,25 @@ readable and portable, and the whole set can be implemented by any backend for
 | `@os()` | — | string | `"linux"` |
 | `@pointer_bits()` | — | int | `64` |
 | `@has_atomics()` | — | bool | latency-free target query |
+| `@event_new(kind, target)` | string, target | `event` | creates an event record |
+| `@event_emit(kind, target)` | string, target | int | creates and dispatches an event; returns matched handler count |
+| `@event_dispatch(ev)` | `event` | int | dispatches `ev` in declaration order; returns matched count |
+| `@event_post(ev)` | `event` | — | appends `ev` to the FIFO event queue |
+| `@event_step()` | — | bool | dispatches one queued event (`on` if one ran) |
+| `@event_loop()` | — | int | drains queued events until empty or `@event_quit()` |
+| `@event_pending()` | — | int | number of queued events waiting |
+| `@event_quit()` | — | — | signals `@event_loop()` to stop cleanly |
+| `@event_should_quit()` | — | bool | true when `@event_quit()` has been requested |
+| `@event_reset()` | — | — | clears queued events, quit flag and error counter |
+| `@event_handler_count()` | — | int | number of registered `event` handlers |
+| `@event_error_count()` | — | int | isolated handler/dispatch errors recorded |
+| `@event_last_error()` | — | string | most recent isolated event error message |
+| `@event_set_key(ev, key)` | `event`, string | `event` | sets `ev.key` and returns `ev` |
+| `@event_set_pointer(ev, x, y, btn)` | `event`, int, int, int | `event` | sets pointer coordinates/button and returns `ev` |
+| `@event_set_value(ev, text)` | `event`, string | `event` | sets `ev.value` and returns `ev` |
+| `@event_set_number(ev, num)` | `event`, double | `event` | sets `ev.number` and returns `ev` |
+| `@event_set_checked(ev, flag)` | `event`, bool | `event` | sets `ev.checked` and returns `ev` |
+| `@event_set_size(ev, w, h)` | `event`, int, int | `event` | sets `ev.width`/`ev.height` and returns `ev` |
 
 `random(min, max)` is a plain builtin (not an intrinsic): it returns an integer in
 `[min, max]` and aborts with `error: random range invalid (min > max)` if the

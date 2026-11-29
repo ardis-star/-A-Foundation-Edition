@@ -22,7 +22,7 @@
 //! exists.
 
 use crate::ast::*;
-use crate::semantic::{CheckedProgram, ReuseInstance, ScheduledBlock};
+use crate::semantic::{CheckedEvent, CheckedProgram, ReuseInstance, ScheduledBlock};
 use crate::types::Type;
 use std::collections::HashMap;
 
@@ -35,6 +35,7 @@ const TAG_STRUCT: i64 = 5;
 const TAG_ENUM: i64 = 6;
 const TAG_PTR: i64 = 7;
 const TAG_RESULT: i64 = 8;
+const TAG_EVENT: i64 = 9;
 
 fn tag_of(ty: &Type) -> i64 {
     match ty {
@@ -47,6 +48,7 @@ fn tag_of(ty: &Type) -> i64 {
         Type::Enum(_) => TAG_ENUM,
         Type::Ptr(_) => TAG_PTR,
         Type::Result(_) => TAG_RESULT,
+        Type::Event => TAG_EVENT,
         Type::Mixed | Type::Unknown | Type::Param(_) => TAG_INT,
         Type::Void => TAG_INT,
     }
@@ -689,6 +691,24 @@ impl<'a> Gen<'a> {
                 }
                 let _ = label;
             }
+            Type::Event => {
+                self.emit_expr(frame, base);
+                match name {
+                    "type" | "kind" => self.emit("    mov rax, QWORD PTR [rax + 8]"),
+                    "target" => self.emit("    mov rax, QWORD PTR [rax + 32]"),
+                    "key" => self.emit("    mov rax, QWORD PTR [rax + 40]"),
+                    "x" => self.emit("    mov rax, QWORD PTR [rax + 48]"),
+                    "y" => self.emit("    mov rax, QWORD PTR [rax + 56]"),
+                    "button" => self.emit("    mov rax, QWORD PTR [rax + 64]"),
+                    "value" => self.emit("    mov rax, QWORD PTR [rax + 72]"),
+                    "number" => self.emit("    movsd xmm0, QWORD PTR [rax + 80]"),
+                    "checked" => self.emit("    mov rax, QWORD PTR [rax + 88]"),
+                    "width" => self.emit("    mov rax, QWORD PTR [rax + 96]"),
+                    "height" => self.emit("    mov rax, QWORD PTR [rax + 104]"),
+                    "timestamp" => self.emit("    mov rax, QWORD PTR [rax + 112]"),
+                    _ => {}
+                }
+            }
             _ => {
                 // Unknown base (e.g. a variant of an enum reached through a
                 // module path). Fall back to the constant form.
@@ -1108,6 +1128,106 @@ impl<'a> Gen<'a> {
                 self.emit("    call __a_tcp_close");
             }
             "udp_open" => self.emit("    call __a_udp_open"),
+            // -------------------------------------------- Runtime event system
+            "event_new" | "event_emit" => {
+                let target_ty = args[1].ty.clone().unwrap_or(Type::Unknown);
+                let target_tag = tag_of(&target_ty);
+                let hint = target_label_hint(&args[1]).unwrap_or_default();
+                let hint_label = self.string_label(&hint);
+                self.emit_expr(frame, &args[0]);
+                self.push_rax();
+                self.emit_expr(frame, &args[1]);
+                self.emit("    mov rdx, rax");
+                self.pop_to("rdi");
+                self.emitf(format_args!("    mov esi, {}", target_tag));
+                self.emitf(format_args!("    lea rcx, [rip + {}]", hint_label));
+                if name == "event_new" {
+                    self.emit("    call __a_event_new");
+                } else {
+                    self.emit("    call __a_event_emit");
+                }
+            }
+            "event_dispatch" => {
+                self.emit_expr(frame, &args[0]);
+                self.emit("    mov rdi, rax");
+                self.emit("    call __a_event_dispatch");
+            }
+            "event_post" => {
+                self.emit_expr(frame, &args[0]);
+                self.emit("    mov rdi, rax");
+                self.emit("    call __a_event_post");
+            }
+            "event_step" => self.emit("    call __a_event_step"),
+            "event_loop" => self.emit("    call __a_event_loop"),
+            "event_pending" => self.emit("    call __a_event_pending"),
+            "event_quit" => self.emit("    call __a_event_quit"),
+            "event_should_quit" => self.emit("    call __a_event_should_quit"),
+            "event_reset" => self.emit("    call __a_event_reset"),
+            "event_handler_count" => self.emit("    call __a_event_handler_count"),
+            "event_error_count" => self.emit("    call __a_event_error_count"),
+            "event_last_error" => self.emit("    call __a_event_last_error"),
+            "event_set_key" => {
+                self.emit_expr(frame, &args[0]);
+                self.push_rax();
+                self.emit_expr(frame, &args[1]);
+                self.emit("    mov rsi, rax");
+                self.pop_to("rdi");
+                self.emit("    call __a_event_set_key");
+            }
+            "event_set_pointer" => {
+                self.emit_expr(frame, &args[0]);
+                self.push_rax();
+                self.emit_expr(frame, &args[1]);
+                self.push_rax();
+                self.emit_expr(frame, &args[2]);
+                self.push_rax();
+                self.emit_expr(frame, &args[3]);
+                self.emit("    mov rcx, rax");
+                self.pop_to("rdx");
+                self.pop_to("rsi");
+                self.pop_to("rdi");
+                self.emit("    call __a_event_set_pointer");
+            }
+            "event_set_value" => {
+                self.emit_expr(frame, &args[0]);
+                self.push_rax();
+                self.emit_expr(frame, &args[1]);
+                self.emit("    mov rsi, rax");
+                self.pop_to("rdi");
+                self.emit("    call __a_event_set_value");
+            }
+            "event_set_number" => {
+                self.emit_expr(frame, &args[0]);
+                self.push_rax();
+                let num_ty = args[1].ty.clone().unwrap_or(Type::Unknown);
+                if matches!(num_ty, Type::Double) {
+                    self.emit_expr(frame, &args[1]);
+                } else {
+                    self.emit_expr(frame, &args[1]);
+                    self.emit("    cvtsi2sd xmm0, rax");
+                }
+                self.pop_to("rdi");
+                self.emit("    call __a_event_set_number");
+            }
+            "event_set_checked" => {
+                self.emit_expr(frame, &args[0]);
+                self.push_rax();
+                self.emit_expr(frame, &args[1]);
+                self.emit("    mov rsi, rax");
+                self.pop_to("rdi");
+                self.emit("    call __a_event_set_checked");
+            }
+            "event_set_size" => {
+                self.emit_expr(frame, &args[0]);
+                self.push_rax();
+                self.emit_expr(frame, &args[1]);
+                self.push_rax();
+                self.emit_expr(frame, &args[2]);
+                self.emit("    mov rdx, rax");
+                self.pop_to("rsi");
+                self.pop_to("rdi");
+                self.emit("    call __a_event_set_size");
+            }
             "pointer_bits" => self.emit("    mov rax, 64"),
             "has_atomics" => self.emit("    mov rax, 1"),
             other => {
@@ -1723,6 +1843,10 @@ impl<'a> Gen<'a> {
                 self.emit("    mov rdi, rax");
                 self.emit("    call __a_print_result");
             }
+            Type::Event => {
+                self.emit("    mov rdi, rax");
+                self.emit("    call __a_print_event");
+            }
             Type::Void => {
                 let label = self.string_label("void");
                 self.emitf(format_args!("    lea rdi, [rip + {}]", label));
@@ -1987,6 +2111,68 @@ impl<'a> Gen<'a> {
             .collect()
     }
 
+    fn gen_register_events(&mut self) {
+        self.emit(".text");
+        self.emit(".type __a_register_events, @function");
+        self.emit("__a_register_events:");
+        self.emit("    push rbp");
+        self.emit("    mov rbp, rsp");
+        let events = self.checked.events.clone();
+        for ev in &events {
+            let label_str = self.string_label(&ev.label);
+            let cache_mode = if ev.cache_target_once { 1 } else { 0 };
+            self.emitf(format_args!("    mov edi, {}", ev.decl.kind.id()));
+            self.emitf(format_args!("    lea rsi, [rip + {}]", ev.target_symbol));
+            self.emitf(format_args!("    lea rdx, [rip + {}]", ev.handler_symbol));
+            self.emitf(format_args!("    lea rcx, [rip + {}]", label_str));
+            self.emitf(format_args!("    mov r8d, {}", cache_mode));
+            self.emit("    call __a_event_register");
+        }
+        self.emit("    leave");
+        self.emit("    ret");
+    }
+
+    fn gen_event(&mut self, ev: &CheckedEvent) {
+        let prev_module = std::mem::replace(&mut self.module, ev.decl.module.clone());
+        {
+            let ret_label = self.fresh_label("evtarget_ret");
+            let mut frame = Frame::new(ret_label);
+            let target_ty = ev.decl.target.ty.clone().unwrap_or(Type::Unknown);
+            let target_tag = tag_of(&target_ty);
+            self.begin_body();
+            self.emit_expr(&mut frame, &ev.decl.target);
+            self.emitf(format_args!("    mov edx, {}", target_tag));
+            self.emit("    leave");
+            self.emit("    ret");
+            let body_text = self.take_body();
+            let frame_size = ((frame.max_offset + 16) / 16) * 16 + 16;
+            self.emit(".text");
+            self.emitf(format_args!(".type {}, @function", ev.target_symbol));
+            self.emitf(format_args!("{}:", ev.target_symbol));
+            self.emit("    push rbp");
+            self.emit("    mov rbp, rsp");
+            self.emitf(format_args!("    sub rsp, {}", frame_size));
+            self.out.push_str(&body_text);
+        }
+
+        let body = ev.decl.body.clone();
+        let owned = ev.owned.clone();
+        self.emit(".text");
+        self.emit_function(
+            &ev.handler_symbol,
+            &[("event".to_string(), Type::Event)],
+            false,
+            owned,
+            |gen, frame| {
+                gen.emit_stmts(frame, &body);
+                gen.emit("    xor eax, eax");
+                let label = frame.return_label.clone();
+                gen.emitf(format_args!("    jmp {}", label));
+            },
+        );
+        self.module = prev_module;
+    }
+
     fn gen_block(&mut self, block: &ScheduledBlock) {
         let mut params: Vec<(String, Type)> = Vec::new();
         for attach in &block.attaches {
@@ -2061,7 +2247,7 @@ impl<'a> Gen<'a> {
             if let (Some((last_q, members)), Some(last_par)) =
                 (groups.last_mut(), group_parallel.last())
             {
-                if *last_q == q && *last_par == parallel {
+                if parallel && *last_par && *last_q == q {
                     members.push(block);
                     continue;
                 }
@@ -2111,6 +2297,7 @@ impl<'a> Gen<'a> {
         // buffer.
         self.emit("    xor r15, r15");
         self.emit("    call __a_init");
+        self.emit("    call __a_register_events");
 
         // Module initialisers, then the root's top-level statements.
         let module_tops = self.checked.module_top_level.clone();
@@ -2366,6 +2553,14 @@ fn scan_escapes_local(stmts: &[Stmt], escaped: &mut std::collections::HashSet<St
     }
 }
 
+fn target_label_hint(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Var(name) => Some(name.clone()),
+        ExprKind::Field(base, field) => target_label_hint(base).map(|p| format!("{}.{}", p, field)),
+        _ => None,
+    }
+}
+
 /// Compile a checked program into x86-64 assembly.
 pub fn generate(checked: &CheckedProgram) -> String {
     let mut gen = Gen {
@@ -2391,6 +2586,11 @@ pub fn generate(checked: &CheckedProgram) -> String {
     let blocks = checked.blocks_sorted.clone();
     for block in &blocks {
         gen.gen_block(block);
+    }
+    gen.gen_register_events();
+    let events = checked.events.clone();
+    for event in &events {
+        gen.gen_event(event);
     }
     gen.gen_instances();
 
@@ -2458,6 +2658,8 @@ pub fn generate(checked: &CheckedProgram) -> String {
         gen.out
             .push_str(&format!("{}: .skip 8\n", Gen::global_label(name)));
     }
+    gen.out.push_str(".balign 8\n");
+    gen.out.push_str(crate::runtime::BSS);
     gen.out.push_str(".balign 8\n");
     gen.out.push_str(crate::foundation_runtime::FOUNDATION_BSS);
     gen.out.push_str(".balign 8\n");

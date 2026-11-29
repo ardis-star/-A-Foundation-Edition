@@ -14,15 +14,15 @@ declarations followed by optional *top-level statements*:
 program     := import* decl* stmt*
 import      := "import" path
 path        := IDENT ("." IDENT)*
-decl        := "pub"? (block | reuse | struct | enum | trait | impl)
+decl        := "pub"? (block | event | reuse | struct | enum | trait | impl)
 ```
 
 An `import` names another `.ma` file without its extension (`import math` loads
 `math.ma` next to the importing file); see [MODULES.md](MODULES.md).
 
-A program must contain at least one block. Top-level statements run once at
-startup, before any block; `set`/`setc` at top level declares a **program-wide**
-variable that every block can read.
+A program must contain at least one `block` or `event` declaration. Top-level
+statements run once at startup, before any block; `set`/`setc` at top level
+declares a **program-wide** variable that every block and event handler can read.
 
 ```
 setc counter = 0          // program-wide, visible in every block
@@ -37,7 +37,7 @@ block main(1) {
 
 * Identifiers: `[A-Za-z_][A-Za-z0-9_]*`. Variables, blocks and reuses are
   `snake_case`; types are `CamelCase`. Wrong case is a compile error.
-* Keywords: `block reuse struct enum trait impl for pub import module fail
+* Keywords: `block event reuse struct enum trait impl for pub import module fail
   return set setc when else anyelse loop while then and each insert remove aout
   on off self A`. `A` and `on`/`off` are reserved words; `A` is the evaluation
   marker used inside `aout(...)`.
@@ -66,17 +66,20 @@ aout("total: ", A, total,
      " items: ", A, count)
 ```
 
-## 3. Blocks, queues and scheduling
+## 3. Blocks, queues, scheduling and events
 
 ```
-block   := "block" NAME "(" attaches? queue ")" "{" stmt* "}"
+block    := "block" NAME "(" attaches? queue? ")" "{" stmt* "}"
+event    := "event" EVENT_TYPE "(" expr ")" "{" stmt* "}"
 attaches := (IDENT ("(" expr,* ")")? ("as" IDENT)? ",")*
-queue   := INT (":" INT ("x" INT)?)?
+queue    := INT (":" INT ("x" INT)?)?
 ```
 
 * `(N)` — the block runs alone in queue `N`.
 * `(N:N)` — two blocks form a parallel group in queue `N`.
 * `(N:NxK)` — `K` blocks form a parallel group in queue `N` (`K >= 2`).
+* `()` — an unnumbered block runs sequentially in source declaration order after
+  all numbered queues have completed.
 
 Queues run in ascending order; all blocks of a queue finish before the next
 queue starts (a barrier). Blocks in a parallel group run on real OS threads, and
@@ -87,7 +90,15 @@ Two blocks may not share a bare `(N)` queue, and the group size must match the
 number of blocks. Block names may repeat: every scheduled declaration is an
 independent execution context with its own locals.
 
-See [BLOCKS_AND_QUEUES.md](BLOCKS_AND_QUEUES.md).
+`event` declarations (`press`, `release`, `click`, `key`, `change`, `submit`,
+`close`, `resize`) are separate from `block`: declaring an event registers a
+handler in the runtime without placing it in any block queue, and its body runs
+in declaration order only when a matching event is dispatched, with `event`
+bound to the dispatched event data (`event.type`, `event.target`, `event.key`,
+`event.x`, `event.y`, `event.button`, `event.value`, `event.number`,
+`event.checked`, `event.width`, `event.height`, `event.timestamp`).
+
+See [BLOCKS_AND_QUEUES.md](BLOCKS_AND_QUEUES.md) and [EVENTS.md](EVENTS.md).
 
 ## 4. Statements
 
